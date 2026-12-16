@@ -1,3 +1,6 @@
+### v0.123.5
+- Bug fix: prevent intermittent `MRAP` errors (e.g. when exporting `:svg` layers) caused by stale artboard references after temporary export documents are created and closed. Artboards are now re-fetched by index after image export, and bounds reads of problematic objects (e.g. raster opacity masks) are guarded.
+
 ### v0.123.4
 - Changed NYT credit to "The New York Times"
 

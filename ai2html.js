@@ -44,7 +44,7 @@ function main() {
 // - Update the version number in package.json
 // - Add an entry to CHANGELOG.md
 // - Run 'npm publish' to create a new GitHub release
-var scriptVersion = '0.123.4';
+var scriptVersion = '0.123.5';
 
 // ================================================
 // ai2html and config settings
@@ -633,11 +633,28 @@ function renderDocument(settings, textBlockContent) {
 function renderArtboardGroup(group, masks, settings, textBlockContent) {
   var output = {html: '', js: '', css: ''};
 
-  forEach(group.artboards, function(activeArtboard) {
-    var abIndex = findArtboardIndex(activeArtboard);
-    var abSettings = getArtboardSettings(activeArtboard);
-    var docArtboardName = getDocumentArtboardName(activeArtboard);
+  // Resolve artboard indexes up front and re-fetch artboards by index below:
+  // references held across the creation/closing of temporary export documents
+  // (used for exporting images and :svg layers) can go stale, causing MRAP errors.
+  var abIndexes = map(group.artboards, findArtboardIndex);
+
+  forEach(abIndexes, function(abIndex) {
+    var activeArtboard;
+    var abSettings, docArtboardName;
     var textFrames, textData, imageData, specialData;
+
+    // Re-fetch the artboards in this group (and the active artboard) by index
+    function refreshArtboards() {
+      doc.activate();
+      group.artboards = map(abIndexes, function(i) {
+        return doc.artboards[i];
+      });
+      activeArtboard = doc.artboards[abIndex];
+    }
+
+    refreshArtboards();
+    abSettings = getArtboardSettings(activeArtboard);
+    docArtboardName = getDocumentArtboardName(activeArtboard);
 
     doc.artboards.setActiveArtboardIndex(abIndex);
 
@@ -672,6 +689,8 @@ function renderArtboardGroup(group, masks, settings, textBlockContent) {
     if (isTrue(settings.write_image_files)) {
       progressBar.setTitle(docArtboardName + ': Capturing image...');
       imageData = convertArtItems(activeArtboard, textFrames, masks, settings);
+      // exporting images creates and closes temporary documents
+      refreshArtboards();
     } else {
       imageData = {html: ''};
     }
@@ -2208,8 +2227,26 @@ function objectOverlapsAnArtboard(obj) {
   return hit;
 }
 
+// Reading artboardRect from a stored artboard reference can throw an MRAP error
+// after a temporary document has been created and closed (stale reference).
+// Fall back to the currently active artboard in that case.
+function getArtboardRect(ab) {
+  try {
+    return ab.artboardRect;
+  } catch(e) {
+    doc.activate();
+    return doc.artboards[doc.artboards.getActiveArtboardIndex()].artboardRect;
+  }
+}
+
 function objectOverlapsArtboard(obj, ab) {
-  return testBoundsIntersection(ab.artboardRect, obj.geometricBounds);
+  try {
+    return testBoundsIntersection(getArtboardRect(ab), obj.geometricBounds);
+  } catch(e) {
+    // Accessing the bounds of some objects (e.g. raster opacity masks, broken
+    // linked images) throws an MRAP error; treat them as not overlapping.
+    return false;
+  }
 }
 
 function objectIsHidden(obj) {
@@ -3956,8 +3993,9 @@ function getOutputImagePixelRatio(width, height, format, doubleres) {
 function exportRasterImage(imgPath, ab, format, settings) {
   // This constant is specified in the Illustrator Scripting Reference under ExportOptionsJPEG.
   var MAX_JPG_SCALE  = 776.19;
-  var abPos = convertAiBounds(ab.artboardRect);
-  var imageScale, exportOptions, fileType;
+  var abPos, imageScale, exportOptions, fileType;
+  doc.activate();
+  abPos = convertAiBounds(getArtboardRect(ab));
 
   if (settings.image_width) { // fixed width (used for promo image output)
     imageScale = 100 * settings.image_width / abPos.width;
@@ -4000,7 +4038,7 @@ function exportRasterImage(imgPath, ab, format, settings) {
 
 function makeTmpDocument(doc, ab) {
   // create temp document (pretty slow -- ~1.5s)
-  var artboardBounds = ab.artboardRect;
+  var artboardBounds = getArtboardRect(ab);
   var doc2 = app.documents.add(DocumentColorSpace.RGB, doc.width, doc.height, 1);
   doc2.pageOrigin = doc.pageOrigin; // not sure if needed
   doc2.rulerOrigin = doc.rulerOrigin;
@@ -4021,7 +4059,7 @@ function makeTmpDocument(doc, ab) {
 //   smaller SVG output.
 function copyArtboardForImageExport(ab, masks, items) {
   var layerMasks = filter(masks, function(o) {return !!o.layer;}),
-      artboardBounds = ab.artboardRect,
+      artboardBounds = getArtboardRect(ab),
       sourceItems = items || toArray(doc.layers),
       destLayer = doc.layers.add(),
       destGroup = doc.groupItems.add(),
